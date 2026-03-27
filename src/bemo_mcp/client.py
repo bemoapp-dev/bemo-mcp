@@ -127,6 +127,12 @@ class BemoClient:
     async def publish_post(self, post_id: str) -> dict:
         return await self._request("POST", f"/v1/posts/{post_id}/publish")
 
+    async def retry_post(self, post_id: str) -> dict:
+        return await self._request("POST", f"/v1/posts/{post_id}/retry")
+
+    async def retry_all_failed(self) -> dict:
+        return await self._request("POST", "/v1/posts/retry-all-failed")
+
     # -- Webhooks --
 
     async def list_webhooks(self) -> dict:

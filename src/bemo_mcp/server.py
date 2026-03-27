@@ -2,6 +2,7 @@
 
 import json
 import os
+from datetime import datetime, timedelta, timezone
 
 from mcp.server.fastmcp import FastMCP
 
@@ -136,14 +137,16 @@ async def posts_create(
     connected_account_id: str,
     content: str,
     social_account_ids: str,
-    scheduled_for: str = "",
+    is_draft: bool = False,
+    publish_now: bool = False,
+    schedule_minutes: int = 60,
     media_urls: str = "",
 ) -> str:
-    """Create a social media post. Can be a draft or scheduled.
+    """Create a social media post. Choose the correct mode based on user intent:
 
-    - To create a **draft**: omit scheduled_for
-    - To **schedule**: set scheduled_for to an ISO 8601 datetime (e.g. "2025-01-15T09:00:00Z")
-    - To **publish immediately**: use the posts_publish tool after creating a draft
+    - **DRAFT** (is_draft=true): Save for later, not published or scheduled.
+    - **IMMEDIATE** (publish_now=true): Publish right now.
+    - **SCHEDULED** (default): Schedule for future publication.
 
     Platform character limits: Twitter 280, Instagram 2200, Facebook 63206, TikTok 2200, LinkedIn 3000.
 
@@ -151,15 +154,29 @@ async def posts_create(
         connected_account_id: Connected account that owns this post.
         content: The post text content.
         social_account_ids: Comma-separated social account IDs to publish to.
-        scheduled_for: ISO 8601 datetime to schedule. Omit for draft.
-        media_urls: Comma-separated media URLs (upload via media tools first).
+        is_draft: Set true to save as draft (not published, not scheduled).
+        publish_now: Set true to publish immediately.
+        schedule_minutes: Minutes from now to schedule (default 60). Only used when is_draft=false and publish_now=false.
+        media_urls: Comma-separated media URLs (upload via /v1/media first).
     """
     client = _get_client()
     ids = [s.strip() for s in social_account_ids.split(",") if s.strip()]
     media_items = None
     if media_urls:
         media_items = [{"url": u.strip(), "type": "image"} for u in media_urls.split(",") if u.strip()]
+
+    # Determine scheduling
+    scheduled_for = ""
+    if not is_draft and not publish_now:
+        scheduled_for = (datetime.now(timezone.utc) + timedelta(minutes=schedule_minutes)).isoformat()
+
     result = await client.create_post(connected_account_id, content, ids, scheduled_for, media_items)
+
+    # If publish_now, immediately trigger publishing
+    if publish_now and "data" in result and "id" in result["data"]:
+        publish_result = await client.publish_post(result["data"]["id"])
+        return _format(publish_result)
+
     return _format(result)
 
 
@@ -173,6 +190,37 @@ async def posts_publish(post_id: str) -> str:
     client = _get_client()
     result = await client.publish_post(post_id)
     return _format(result)
+
+
+@mcp.tool()
+async def posts_cross_post(
+    connected_account_id: str,
+    content: str,
+    social_account_ids: str,
+    is_draft: bool = False,
+    publish_now: bool = False,
+    media_urls: str = "",
+) -> str:
+    """Post the same content to multiple platforms at once. This is a convenience wrapper
+    that creates a single post targeting multiple social accounts.
+
+    Args:
+        connected_account_id: Connected account that owns this post.
+        content: The post text content.
+        social_account_ids: Comma-separated social account IDs (e.g. "id1,id2,id3").
+        is_draft: Save as draft instead of publishing.
+        publish_now: Publish immediately to all platforms.
+        media_urls: Comma-separated media URLs to attach.
+    """
+    return await posts_create(
+        connected_account_id=connected_account_id,
+        content=content,
+        social_account_ids=social_account_ids,
+        is_draft=is_draft,
+        publish_now=publish_now,
+        schedule_minutes=60,
+        media_urls=media_urls,
+    )
 
 
 @mcp.tool()
@@ -198,6 +246,39 @@ async def posts_delete(post_id: str) -> str:
     """
     client = _get_client()
     result = await client.delete_post(post_id)
+    return _format(result)
+
+
+@mcp.tool()
+async def posts_retry(post_id: str) -> str:
+    """Retry a failed post. Only works on posts with 'failed' or 'partial' status.
+    Resets failed platform entries and reschedules for immediate publishing.
+
+    Args:
+        post_id: The ID of the failed post to retry.
+    """
+    client = _get_client()
+    result = await client.retry_post(post_id)
+    return _format(result)
+
+
+@mcp.tool()
+async def posts_list_failed(limit: int = 10) -> str:
+    """List all failed posts that can be retried.
+
+    Args:
+        limit: Maximum number of posts to return (default 10).
+    """
+    client = _get_client()
+    result = await client.list_posts(status="failed", limit=limit)
+    return _format(result)
+
+
+@mcp.tool()
+async def posts_retry_all_failed() -> str:
+    """Retry all failed posts at once. Reschedules all failed and partially failed posts."""
+    client = _get_client()
+    result = await client.retry_all_failed()
     return _format(result)
 
 
